@@ -48,12 +48,15 @@ pub fn list_attachments_cmd(
     state.with_session(|s| list_attachments(&s.db, &s.dek, &entry_id))
 }
 
-#[tauri::command]
-pub fn add_attachment_from_path(
-    state: State<'_, AppState>,
+pub(crate) fn add_attachment_from_path_inner(
+    state: &AppState,
     entry_id: String,
     file_path: String,
 ) -> Result<AttachmentMeta, VaultError> {
+    if !state.is_unlocked() {
+        return Err(VaultError::VaultLocked);
+    }
+
     let trimmed = file_path.trim();
     if trimmed.is_empty() {
         return Err(VaultError::InvalidInput(
@@ -100,6 +103,15 @@ pub fn add_attachment_from_path(
 
     bytes.zeroize();
     res
+}
+
+#[tauri::command]
+pub fn add_attachment_from_path(
+    state: State<'_, AppState>,
+    entry_id: String,
+    file_path: String,
+) -> Result<AttachmentMeta, VaultError> {
+    add_attachment_from_path_inner(&state, entry_id, file_path)
 }
 
 #[tauri::command]
@@ -158,4 +170,23 @@ pub fn delete_attachment_cmd(
             &format!("Xóa tệp đính kèm: {attachment_id}"),
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_add_attachment_rejects_locked_before_disk_io() {
+        let state = AppState::new();
+        let res = add_attachment_from_path_inner(
+            &state,
+            "entry-1".into(),
+            "Z:/nonexistent/path/secret.pdf".into(),
+        );
+        assert!(
+            matches!(res, Err(VaultError::VaultLocked)),
+            "Expected VaultLocked before reading attachment from disk, got: {res:?}"
+        );
+    }
 }

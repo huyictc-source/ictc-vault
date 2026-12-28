@@ -73,11 +73,14 @@ pub fn create_backup_cmd(
     state.with_session(|s| create_verified_backup(&s.db, Path::new(trimmed)))
 }
 
-#[tauri::command]
-pub fn import_csv_from_path(
-    state: State<'_, AppState>,
+pub(crate) fn import_csv_from_path_inner(
+    state: &AppState,
     csv_path: String,
 ) -> Result<ImportSummary, VaultError> {
+    if !state.is_unlocked() {
+        return Err(VaultError::VaultLocked);
+    }
+
     let trimmed = csv_path.trim();
     if trimmed.is_empty() {
         return Err(VaultError::InvalidInput(
@@ -90,4 +93,27 @@ pub fn import_csv_from_path(
     let res = state.with_session(|s| import_browser_csv(&s.db, &s.dek, &bytes));
     bytes.zeroize();
     res
+}
+
+#[tauri::command]
+pub fn import_csv_from_path(
+    state: State<'_, AppState>,
+    csv_path: String,
+) -> Result<ImportSummary, VaultError> {
+    import_csv_from_path_inner(&state, csv_path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_import_csv_rejects_locked_before_disk_io() {
+        let state = AppState::new();
+        let res = import_csv_from_path_inner(&state, "Z:/nonexistent/path/passwords.csv".into());
+        assert!(
+            matches!(res, Err(VaultError::VaultLocked)),
+            "Expected VaultLocked before reading CSV from disk, got: {res:?}"
+        );
+    }
 }

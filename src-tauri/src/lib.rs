@@ -15,9 +15,11 @@ pub fn run() {
         .manage(commands::AppState::new())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = security::apply_screen_capture_guard(&window, true);
-            }
+            let applied = app
+                .get_webview_window("main")
+                .is_some_and(|window| security::apply_screen_capture_guard(&window, true).is_ok());
+            app.state::<commands::AppState>()
+                .set_screen_capture_guard_flag(applied);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

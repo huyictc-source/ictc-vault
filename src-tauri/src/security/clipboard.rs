@@ -78,6 +78,15 @@ fn set_clipboard_protected_os(secret: &str) -> Result<(), VaultError> {
         Ok(fmt)
     }
 
+    let exclude_monitor_fmt = register_format(
+        w!("ExcludeClipboardContentFromMonitorProcessing"),
+        "ExcludeClipboardContentFromMonitorProcessing",
+    )?;
+    let exclude_history_fmt = register_format(
+        w!("CanIncludeInClipboardHistory"),
+        "CanIncludeInClipboardHistory",
+    )?;
+
     let mut opened = false;
     for _ in 0..5 {
         // SAFETY: Passing NULL HWND associates the clipboard with the current task.
@@ -98,29 +107,24 @@ fn set_clipboard_protected_os(secret: &str) -> Result<(), VaultError> {
     unsafe { EmptyClipboard() }
         .map_err(|e| VaultError::OsError(format!("Không thể làm trống clipboard: {e}")))?;
 
+    let zero_dword = 0u32.to_le_bytes();
     let mut utf16: Vec<u16> = secret.encode_utf16().chain(std::iter::once(0)).collect();
     let utf16_bytes: &[u8] =
         // SAFETY: `utf16` is a contiguous slice of `u16` with valid alignment and length.
         unsafe { std::slice::from_raw_parts(utf16.as_ptr().cast::<u8>(), utf16.len() * 2) };
 
-    let write_text_res = unsafe { set_global_bytes(CF_UNICODETEXT, utf16_bytes) };
+    // SAFETY: Clipboard is open; attach exclusion formats and text atomically, clearing on any failure.
+    let write_res = unsafe {
+        set_global_bytes(exclude_monitor_fmt, &zero_dword)
+            .and_then(|()| set_global_bytes(exclude_history_fmt, &zero_dword))
+            .and_then(|()| set_global_bytes(CF_UNICODETEXT, utf16_bytes))
+    };
     utf16.zeroize();
-    write_text_res?;
 
-    let exclude_monitor_fmt = register_format(
-        w!("ExcludeClipboardContentFromMonitorProcessing"),
-        "ExcludeClipboardContentFromMonitorProcessing",
-    )?;
-    let exclude_history_fmt = register_format(
-        w!("CanIncludeInClipboardHistory"),
-        "CanIncludeInClipboardHistory",
-    )?;
-    let zero_dword = 0u32.to_le_bytes();
-
-    // SAFETY: Clipboard is open; both formats receive a 4-byte DWORD value 0.
-    unsafe {
-        set_global_bytes(exclude_monitor_fmt, &zero_dword)?;
-        set_global_bytes(exclude_history_fmt, &zero_dword)?;
+    if let Err(err) = write_res {
+        // SAFETY: Clipboard is still open; wipe any partial data so no unprotected secret remains.
+        let _ = unsafe { EmptyClipboard() };
+        return Err(err);
     }
 
     Ok(())

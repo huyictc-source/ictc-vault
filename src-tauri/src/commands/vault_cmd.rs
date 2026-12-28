@@ -166,12 +166,16 @@ pub fn lock_vault(state: State<'_, AppState>) -> Result<VaultStatus, VaultError>
     state.status()
 }
 
-#[tauri::command]
-pub fn change_master_password(
-    state: State<'_, AppState>,
+pub(crate) fn change_master_password_inner(
+    state: &AppState,
     mut new_password: String,
     new_keyfile_path: Option<String>,
 ) -> Result<VaultStatus, VaultError> {
+    if !state.is_unlocked() {
+        new_password.zeroize();
+        return Err(VaultError::VaultLocked);
+    }
+
     let mut keyfile_bytes = match read_optional_keyfile(new_keyfile_path) {
         Ok(b) => b,
         Err(err) => {
@@ -191,6 +195,15 @@ pub fn change_master_password(
 
     res?;
     state.status()
+}
+
+#[tauri::command]
+pub fn change_master_password(
+    state: State<'_, AppState>,
+    new_password: String,
+    new_keyfile_path: Option<String>,
+) -> Result<VaultStatus, VaultError> {
+    change_master_password_inner(&state, new_password, new_keyfile_path)
 }
 
 #[cfg(test)]
@@ -245,6 +258,20 @@ mod tests {
         assert!(
             matches!(res, Err(VaultError::VaultLocked)),
             "Expected Err(VaultError::VaultLocked) after lock, got: {res:?}"
+        );
+    }
+
+    #[test]
+    fn test_change_master_password_rejects_locked_before_disk_io() {
+        let state = AppState::new();
+        let res = change_master_password_inner(
+            &state,
+            "NewPass!2026".into(),
+            Some("Z:/nonexistent/path/missing.key".into()),
+        );
+        assert!(
+            matches!(res, Err(VaultError::VaultLocked)),
+            "Expected VaultLocked before reading keyfile from disk, got: {res:?}"
         );
     }
 }
