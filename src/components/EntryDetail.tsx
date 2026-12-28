@@ -190,9 +190,10 @@ export function EntryDetail({
     showToast,
   } = useVaultStore();
 
-  const [revealedFields, setRevealedFields] = useState<Record<string, boolean>>(
-    {}
-  );
+  const [revealedState, setRevealedState] = useState<{
+    entryId: string | null;
+    fields: Record<string, boolean>;
+  }>({ entryId: entry?.id ?? null, fields: {} });
   const [totp, setTotp] = useState<TotpCode | null>(null);
   const [totpError, setTotpError] = useState<string | null>(null);
   const [attachments, setAttachments] = useState<AttachmentMeta[]>([]);
@@ -201,9 +202,13 @@ export function EntryDetail({
   const [confirmPurge, setConfirmPurge] = useState(false);
   const [busyAction, setBusyAction] = useState(false);
 
-  // Reset all reveal toggles and confirmation states whenever switching entries
+  // Synchronously scope reveal state to the current entry.id (defense-in-depth alongside key remount)
+  const revealedFields =
+    revealedState.entryId === (entry?.id ?? null) ? revealedState.fields : {};
+
+  // Reset confirmation states whenever switching entries
   useEffect(() => {
-    setRevealedFields({});
+    setRevealedState({ entryId: entry?.id ?? null, fields: {} });
     setConfirmPurge(false);
   }, [entry?.id]);
 
@@ -309,7 +314,13 @@ export function EntryDetail({
   const expiry = getExpiryInfo(entry.payload.expiresAt);
 
   const toggleReveal = (key: string) => {
-    setRevealedFields((prev) => ({ ...prev, [key]: !prev[key] }));
+    setRevealedState((prev) => {
+      const currentFields = prev.entryId === entry.id ? prev.fields : {};
+      return {
+        entryId: entry.id,
+        fields: { ...currentFields, [key]: !currentFields[key] },
+      };
+    });
   };
 
   const handleCopy = async (value: string, label: string) => {

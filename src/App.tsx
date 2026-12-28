@@ -41,16 +41,17 @@ function ToastBanner({
 
   useEffect(() => {
     if (typeof toast.countdownSecs === "number" && toast.countdownSecs > 0) {
-      setRemaining(toast.countdownSecs);
+      let secondsLeft = toast.countdownSecs;
+      setRemaining(secondsLeft);
       const interval = window.setInterval(() => {
-        setRemaining((prev) => {
-          if (prev === null || prev <= 1) {
-            window.clearInterval(interval);
-            onDismiss();
-            return 0;
-          }
-          return prev - 1;
-        });
+        secondsLeft -= 1;
+        if (secondsLeft <= 0) {
+          window.clearInterval(interval);
+          setRemaining(0);
+          onDismiss();
+        } else {
+          setRemaining(secondsLeft);
+        }
       }, 1000);
       return () => window.clearInterval(interval);
     }
@@ -289,6 +290,7 @@ export default function App() {
             onCreateNew={openCreateModal}
           />
           <EntryDetail
+            key={selectedEntry?.id ?? "empty"}
             entry={selectedEntry}
             onEdit={openEditModal}
             onCreateNew={openCreateModal}
