@@ -62,7 +62,9 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
-  const [keyfileMode, setKeyfileMode] = useState<KeyfileMode>("none");
+  const [keyfileMode, setKeyfileMode] = useState<KeyfileMode>(() =>
+    status?.meta?.keyfileRequired ? "attach" : "none"
+  );
   const [newKeyfilePath, setNewKeyfilePath] = useState("");
   const [confirmDangerousChange, setConfirmDangerousChange] = useState(false);
   const [generatingKeyfile, setGeneratingKeyfile] = useState(false);
@@ -88,7 +90,13 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
     importingCsv;
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      setNewPassword("");
+      setConfirmPassword("");
+      setShowPassword(false);
+      setConfirmDangerousChange(false);
+      return;
+    }
 
     setSecurityError(null);
     setCredError(null);
@@ -97,11 +105,10 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
     setNewPassword("");
     setConfirmPassword("");
     setShowPassword(false);
-    setKeyfileMode(status?.meta?.keyfileRequired ? "attach" : "none");
     setNewKeyfilePath("");
     setConfirmDangerousChange(false);
     setCopiedSha(false);
-  }, [isOpen, status?.meta?.keyfileRequired]);
+  }, [isOpen]);
 
   useEffect(() => {
     if (!isOpen) return;

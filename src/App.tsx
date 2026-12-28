@@ -290,10 +290,12 @@ export default function App() {
         }}
       />
 
-      <SettingsModal
-        isOpen={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
-      />
+      {settingsOpen && (
+        <SettingsModal
+          isOpen={settingsOpen}
+          onClose={() => setSettingsOpen(false)}
+        />
+      )}
 
       {toast && <ToastBanner toast={toast} onDismiss={dismissToast} />}
     </div>
