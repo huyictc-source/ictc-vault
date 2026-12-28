@@ -18,7 +18,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 argon2 = "0.5"
-aes-gcm = "0.10"
+aes-gcm = { version = "0.10", features = ["zeroize"] }
 zeroize = { version = "1", features = ["derive"] }
 rand = "0.8"
 sha2 = "0.10"
@@ -37,5 +37,3 @@ windows = { version = "0.58", features = [
     "Win32_System_Memory",
 ] }
 
-[lints.cargo]
-unused_dependencies = "allow"

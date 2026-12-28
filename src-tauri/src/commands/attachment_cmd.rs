@@ -1,0 +1,161 @@
+use std::fs;
+use std::path::Path;
+
+use tauri::State;
+use zeroize::Zeroize;
+
+use crate::commands::AppState;
+use crate::error::VaultError;
+use crate::storage::{
+    add_attachment, delete_attachment, get_attachment_bytes, list_attachments, AttachmentMeta,
+    MAX_ATTACHMENT_BYTES,
+};
+
+fn guess_mime_type(path: &Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("pdf") => "application/pdf",
+        Some("txt") | Some("log") => "text/plain",
+        Some("md") => "text/markdown",
+        Some("json") => "application/json",
+        Some("csv") => "text/csv",
+        Some("xml") => "application/xml",
+        Some("png") => "image/png",
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        Some("zip") => "application/zip",
+        Some("cer") | Some("crt") | Some("pem") | Some("p12") | Some("pfx") => {
+            "application/x-x509-ca-cert"
+        }
+        Some("key") => "application/octet-stream",
+        Some("doc") => "application/msword",
+        Some("docx") => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        Some("xls") => "application/vnd.ms-excel",
+        Some("xlsx") => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        _ => "application/octet-stream",
+    }
+}
+
+#[tauri::command]
+pub fn list_attachments_cmd(
+    state: State<'_, AppState>,
+    entry_id: String,
+) -> Result<Vec<AttachmentMeta>, VaultError> {
+    state.with_session(|s| list_attachments(&s.db, &s.dek, &entry_id))
+}
+
+#[tauri::command]
+pub fn add_attachment_from_path(
+    state: State<'_, AppState>,
+    entry_id: String,
+    file_path: String,
+) -> Result<AttachmentMeta, VaultError> {
+    let trimmed = file_path.trim();
+    if trimmed.is_empty() {
+        return Err(VaultError::InvalidInput(
+            "Đường dẫn tệp đính kèm không được để trống".into(),
+        ));
+    }
+
+    let path = Path::new(trimmed);
+    let metadata = fs::metadata(path).map_err(|e| {
+        VaultError::StorageError(format!("Không thể đọc thông tin tệp đính kèm: {e}"))
+    })?;
+    if !metadata.is_file() {
+        return Err(VaultError::InvalidInput(
+            "Đường dẫn đính kèm phải là một tệp hợp lệ".into(),
+        ));
+    }
+    if metadata.len() > MAX_ATTACHMENT_BYTES as u64 {
+        return Err(VaultError::AttachmentTooLarge);
+    }
+
+    let filename = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| VaultError::InvalidInput("Tên tệp đính kèm không hợp lệ".into()))?
+        .to_string();
+    let mime = guess_mime_type(path);
+
+    let mut bytes = fs::read(path)
+        .map_err(|e| VaultError::StorageError(format!("Không thể đọc tệp đính kèm: {e}")))?;
+    if bytes.len() > MAX_ATTACHMENT_BYTES {
+        bytes.zeroize();
+        return Err(VaultError::AttachmentTooLarge);
+    }
+
+    let res = state.with_session(|s| {
+        let meta = add_attachment(&s.db, &s.dek, &entry_id, &filename, mime, &bytes)?;
+        s.db.record_audit(
+            "add_attachment",
+            Some(&entry_id),
+            &format!("Đính kèm tệp: {} ({} bytes)", meta.filename, meta.size_bytes),
+        )?;
+        Ok(meta)
+    });
+
+    bytes.zeroize();
+    res
+}
+
+#[tauri::command]
+pub fn export_attachment_to_path(
+    state: State<'_, AppState>,
+    attachment_id: String,
+    dest_path: String,
+) -> Result<String, VaultError> {
+    let trimmed = dest_path.trim();
+    if trimmed.is_empty() {
+        return Err(VaultError::InvalidInput(
+            "Đường dẫn xuất tệp đính kèm không được để trống".into(),
+        ));
+    }
+
+    let (meta, mut bytes) =
+        state.with_session(|s| get_attachment_bytes(&s.db, &s.dek, &attachment_id))?;
+
+    let path = Path::new(trimmed);
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            if let Err(e) = fs::create_dir_all(parent) {
+                bytes.zeroize();
+                return Err(VaultError::StorageError(format!(
+                    "Không thể tạo thư mục đích: {e}"
+                )));
+            }
+        }
+    }
+
+    let write_res = fs::write(path, &bytes);
+    bytes.zeroize();
+    write_res.map_err(|e| VaultError::StorageError(format!("Không thể ghi tệp đính kèm: {e}")))?;
+
+    let _ = state.with_session(|s| {
+        s.db.record_audit(
+            "export_attachment",
+            Some(&meta.entry_id),
+            &format!("Xuất tệp đính kèm: {}", meta.filename),
+        )
+    });
+
+    Ok(trimmed.to_string())
+}
+
+#[tauri::command]
+pub fn delete_attachment_cmd(
+    state: State<'_, AppState>,
+    attachment_id: String,
+) -> Result<(), VaultError> {
+    state.with_session(|s| {
+        delete_attachment(&s.db, &attachment_id)?;
+        s.db.record_audit(
+            "delete_attachment",
+            None,
+            &format!("Xóa tệp đính kèm: {attachment_id}"),
+        )
+    })
+}
