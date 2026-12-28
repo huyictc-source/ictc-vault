@@ -46,7 +46,11 @@ pub fn generate_totp_code(secret_input: &str, timestamp: u64) -> Result<TotpCode
         ));
     }
 
-    let mut totp = if trimmed.len() >= 10 && trimmed[..10].eq_ignore_ascii_case("otpauth://") {
+    let mut totp = if trimmed
+        .as_bytes()
+        .get(..10)
+        .is_some_and(|p| p.eq_ignore_ascii_case(b"otpauth://"))
+    {
         let parsed = TOTP::from_url_unchecked(trimmed)
             .map_err(|e| VaultError::InvalidInput(format!("URI TOTP không hợp lệ: {e}")))?;
         if parsed.step == 0 || parsed.secret.is_empty() {
@@ -129,6 +133,13 @@ mod tests {
         assert!(
             matches!(err_empty, Err(VaultError::InvalidInput(_))),
             "Expected InvalidInput for empty secret, got: {err_empty:?}"
+        );
+
+        // Non-ASCII / Vietnamese input where byte 10 falls inside a multi-byte UTF-8 char
+        let err_utf8 = generate_totp_code("mật khẩu 2fa", 59);
+        assert!(
+            matches!(err_utf8, Err(VaultError::InvalidInput(_))),
+            "Expected InvalidInput for Vietnamese non-ASCII input, got: {err_utf8:?}"
         );
     }
 }
