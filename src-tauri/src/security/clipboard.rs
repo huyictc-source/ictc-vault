@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
@@ -6,6 +8,11 @@ use zeroize::Zeroize;
 use crate::error::VaultError;
 
 pub const DEFAULT_CLEAR_AFTER_SECS: u64 = 20;
+pub const MIN_CLEAR_AFTER_SECS: u64 = 5;
+pub const MAX_CLEAR_AFTER_SECS: u64 = 300;
+
+static CLIPBOARD_GENERATION: AtomicU64 = AtomicU64::new(0);
+static LAST_COPIED_HASH: Mutex<Option<[u8; 32]>> = Mutex::new(None);
 
 pub fn hash_clipboard_text(text: &str) -> [u8; 32] {
     Sha256::digest(text.as_bytes()).into()
@@ -86,6 +93,10 @@ fn set_clipboard_protected_os(secret: &str) -> Result<(), VaultError> {
         w!("CanIncludeInClipboardHistory"),
         "CanIncludeInClipboardHistory",
     )?;
+    let exclude_cloud_fmt = register_format(
+        w!("CanUploadToCloudClipboard"),
+        "CanUploadToCloudClipboard",
+    )?;
 
     let mut opened = false;
     for _ in 0..5 {
@@ -117,6 +128,7 @@ fn set_clipboard_protected_os(secret: &str) -> Result<(), VaultError> {
     let write_res = unsafe {
         set_global_bytes(exclude_monitor_fmt, &zero_dword)
             .and_then(|()| set_global_bytes(exclude_history_fmt, &zero_dword))
+            .and_then(|()| set_global_bytes(exclude_cloud_fmt, &zero_dword))
             .and_then(|()| set_global_bytes(CF_UNICODETEXT, utf16_bytes))
     };
     utf16.zeroize();
@@ -157,14 +169,45 @@ pub fn copy_protected_secret(secret: &str, clear_after_secs: u64) -> Result<u64,
     let expected_hash = hash_clipboard_text(secret);
     set_clipboard_protected_os(secret)?;
 
+    let generation = CLIPBOARD_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+    {
+        let mut last = LAST_COPIED_HASH.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ref mut prev) = *last {
+            prev.zeroize();
+        }
+        *last = Some(expected_hash);
+    }
+
     if clear_after_secs > 0 {
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs(clear_after_secs));
+            if CLIPBOARD_GENERATION.load(Ordering::SeqCst) != generation {
+                return;
+            }
             clear_clipboard_if_matches(&expected_hash);
+            if CLIPBOARD_GENERATION.load(Ordering::SeqCst) == generation {
+                let mut last = LAST_COPIED_HASH.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(ref mut prev) = *last {
+                    prev.zeroize();
+                }
+                *last = None;
+            }
         });
     }
 
     Ok(clear_after_secs)
+}
+
+pub fn clear_clipboard_if_matching_last() {
+    CLIPBOARD_GENERATION.fetch_add(1, Ordering::SeqCst);
+    let last_hash = {
+        let mut last = LAST_COPIED_HASH.lock().unwrap_or_else(|e| e.into_inner());
+        last.take()
+    };
+    if let Some(mut hash) = last_hash {
+        clear_clipboard_if_matches(&hash);
+        hash.zeroize();
+    }
 }
 
 #[cfg(test)]

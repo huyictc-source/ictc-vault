@@ -96,7 +96,7 @@ pub(crate) fn add_attachment_from_path_inner(
         s.db.record_audit(
             "add_attachment",
             Some(&entry_id),
-            &format!("Đính kèm tệp: {} ({} bytes)", meta.filename, meta.size_bytes),
+            &format!("Đính kèm tệp ({} bytes)", meta.size_bytes),
         )?;
         Ok(meta)
     });
@@ -150,7 +150,7 @@ pub fn export_attachment_to_path(
         s.db.record_audit(
             "export_attachment",
             Some(&meta.entry_id),
-            &format!("Xuất tệp đính kèm: {}", meta.filename),
+            &format!("Xuất tệp đính kèm ({} bytes)", meta.size_bytes),
         )
     });
 
@@ -188,5 +188,77 @@ mod tests {
             matches!(res, Err(VaultError::VaultLocked)),
             "Expected VaultLocked before reading attachment from disk, got: {res:?}"
         );
+    }
+
+    #[test]
+    fn test_add_attachment_audit_does_not_leak_plaintext_filename() {
+        use std::path::PathBuf;
+        use uuid::Uuid;
+
+        use crate::commands::entry_cmd::upsert_entry_inner;
+        use crate::commands::vault_cmd::create_vault_inner;
+        use crate::models::{EntryCategory, EntryData, EntryPayload, VaultEntry};
+
+        let mut vault_path = std::env::temp_dir();
+        vault_path.push(format!("test_att_audit_{}.ictcvault", Uuid::new_v4()));
+        let mut att_path = std::env::temp_dir();
+        let secret_filename = format!("SECRET_CLASSIFIED_REPORT_{}.pdf", Uuid::new_v4());
+        att_path.push(&secret_filename);
+        fs::write(&att_path, b"confidential-bytes").expect("write temp attachment");
+
+        let state = AppState::new();
+        create_vault_inner(
+            &state,
+            vault_path.to_string_lossy().into_owned(),
+            "AttAuditPass!2026".into(),
+            None,
+        )
+        .expect("create_vault_inner");
+
+        let entry = upsert_entry_inner(
+            &state,
+            VaultEntry {
+                id: String::new(),
+                category: EntryCategory::SecureNote,
+                payload: EntryPayload {
+                    title: "Note".into(),
+                    favorite: false,
+                    tags: vec![],
+                    expires_at: None,
+                    notes: String::new(),
+                    data: EntryData::SecureNote {
+                        content_markdown: "body".into(),
+                    },
+                },
+                created_at: 0,
+                updated_at: 0,
+                deleted_at: None,
+            },
+        )
+        .expect("upsert entry");
+
+        let meta = add_attachment_from_path_inner(
+            &state,
+            entry.id.clone(),
+            att_path.to_string_lossy().into_owned(),
+        )
+        .expect("add_attachment_from_path_inner");
+
+        let events = state
+            .with_session(|s| s.db.list_audit_events(10))
+            .expect("list_audit_events");
+        let att_evt = events
+            .iter()
+            .find(|e| e.event_type == "add_attachment")
+            .expect("add_attachment audit event");
+
+        assert_eq!(att_evt.detail, format!("Đính kèm tệp ({} bytes)", meta.size_bytes));
+        assert!(!att_evt.detail.contains(&secret_filename));
+
+        state.lock();
+        let _ = fs::remove_file(&att_path);
+        let _ = fs::remove_file(&vault_path);
+        let _ = fs::remove_file(PathBuf::from(format!("{}-wal", vault_path.display())));
+        let _ = fs::remove_file(PathBuf::from(format!("{}-shm", vault_path.display())));
     }
 }

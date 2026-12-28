@@ -12,6 +12,8 @@ const DIGITS: &[u8] = b"0123456789";
 const SYMBOLS: &[u8] = b"!@#$%^&*()-_=+[]{}|;:,.<>?/~";
 const HEX_CHARS: &[u8; 16] = b"0123456789abcdef";
 
+pub const MAX_PASSWORD_LENGTH: usize = 256;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PasswordGenOptions {
     pub length: usize,
@@ -34,10 +36,10 @@ impl Default for PasswordGenOptions {
 }
 
 pub fn generate_password(opts: &PasswordGenOptions) -> Result<String, VaultError> {
-    if opts.length == 0 {
-        return Err(VaultError::InvalidInput(
-            "Độ dài mật khẩu phải lớn hơn 0".into(),
-        ));
+    if opts.length == 0 || opts.length > MAX_PASSWORD_LENGTH {
+        return Err(VaultError::InvalidInput(format!(
+            "Độ dài mật khẩu phải nằm trong khoảng 1 đến {MAX_PASSWORD_LENGTH} ký tự"
+        )));
     }
 
     let mut classes: Vec<&[u8]> = Vec::with_capacity(4);
@@ -223,6 +225,26 @@ mod tests {
         };
         assert!(matches!(
             generate_password(&zero_len),
+            Err(VaultError::InvalidInput(_))
+        ));
+
+        let max_len = PasswordGenOptions {
+            length: MAX_PASSWORD_LENGTH,
+            ..Default::default()
+        };
+        assert_eq!(
+            generate_password(&max_len)
+                .expect("256-char password should succeed")
+                .len(),
+            MAX_PASSWORD_LENGTH
+        );
+
+        let too_long = PasswordGenOptions {
+            length: MAX_PASSWORD_LENGTH + 1,
+            ..Default::default()
+        };
+        assert!(matches!(
+            generate_password(&too_long),
             Err(VaultError::InvalidInput(_))
         ));
 

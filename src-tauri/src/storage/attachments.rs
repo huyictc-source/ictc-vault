@@ -25,16 +25,16 @@ pub struct AttachmentMeta {
     pub created_at: i64,
 }
 
-fn filename_aad(id: &str) -> String {
-    format!("attachment:{id}:filename")
+fn filename_aad(entry_id: &str, id: &str) -> String {
+    format!("attachment:{entry_id}:{id}:filename")
 }
 
-fn mime_aad(id: &str) -> String {
-    format!("attachment:{id}:mime")
+fn mime_aad(entry_id: &str, id: &str) -> String {
+    format!("attachment:{entry_id}:{id}:mime")
 }
 
-fn body_aad(id: &str) -> String {
-    format!("attachment:{id}:body")
+fn body_aad(entry_id: &str, id: &str) -> String {
+    format!("attachment:{entry_id}:{id}:body")
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -60,11 +60,11 @@ fn decrypt_utf8_field(
     let nonce_arr: [u8; 12] = nonce.try_into().map_err(|_| {
         VaultError::CryptoError(format!("Độ dài nonce {field_label} không hợp lệ"))
     })?;
-    let mut plain = decrypt_aead(dek, ciphertext, &nonce_arr, aad.as_bytes())?;
-    let decoded = String::from_utf8(plain.clone());
-    plain.zeroize();
-    decoded.map_err(|e| {
-        VaultError::StorageError(format!("Giải mã UTF-8 {field_label} thất bại: {e}"))
+    let plain = decrypt_aead(dek, ciphertext, &nonce_arr, aad.as_bytes())?;
+    String::from_utf8(plain).map_err(|e| {
+        let mut bad_bytes = e.into_bytes();
+        bad_bytes.zeroize();
+        VaultError::StorageError(format!("Giải mã UTF-8 {field_label} thất bại"))
     })
 }
 
@@ -85,14 +85,14 @@ fn decrypt_meta_row(dek: &SecretKey, row: RawAttachmentMetaRow) -> Result<Attach
         dek,
         &row.filename_enc,
         row.filename_nonce,
-        &filename_aad(&row.id),
+        &filename_aad(&row.entry_id, &row.id),
         "tên tệp đính kèm",
     )?;
     let mime = decrypt_utf8_field(
         dek,
         &row.mime_enc,
         row.mime_nonce,
-        &mime_aad(&row.id),
+        &mime_aad(&row.entry_id, &row.id),
         "MIME tệp đính kèm",
     )?;
     let size_bytes = u64::try_from(row.size_bytes).map_err(|_| {
@@ -139,10 +139,14 @@ pub fn add_attachment(
     let size_bytes_i64 = i64::try_from(size_bytes)
         .map_err(|_| VaultError::StorageError("Kích thước tệp đính kèm vượt giới hạn".into()))?;
 
-    let (filename_enc, filename_nonce) =
-        encrypt_aead(dek, filename.as_bytes(), filename_aad(&id).as_bytes())?;
-    let (mime_enc, mime_nonce) = encrypt_aead(dek, mime.as_bytes(), mime_aad(&id).as_bytes())?;
-    let (ciphertext, nonce) = encrypt_aead(dek, bytes, body_aad(&id).as_bytes())?;
+    let (filename_enc, filename_nonce) = encrypt_aead(
+        dek,
+        filename.as_bytes(),
+        filename_aad(entry_id, &id).as_bytes(),
+    )?;
+    let (mime_enc, mime_nonce) =
+        encrypt_aead(dek, mime.as_bytes(), mime_aad(entry_id, &id).as_bytes())?;
+    let (ciphertext, nonce) = encrypt_aead(dek, bytes, body_aad(entry_id, &id).as_bytes())?;
 
     db.conn()
         .execute(
@@ -261,7 +265,19 @@ pub fn get_attachment_bytes(
     let nonce_arr: [u8; 12] = nonce
         .try_into()
         .map_err(|_| VaultError::CryptoError("Độ dài nonce nội dung tệp đính kèm không hợp lệ".into()))?;
-    let mut plaintext = decrypt_aead(dek, &ciphertext, &nonce_arr, body_aad(&meta.id).as_bytes())?;
+    let mut plaintext = decrypt_aead(
+        dek,
+        &ciphertext,
+        &nonce_arr,
+        body_aad(&meta.entry_id, &meta.id).as_bytes(),
+    )?;
+
+    if plaintext.len() as u64 != meta.size_bytes {
+        plaintext.zeroize();
+        return Err(VaultError::CryptoError(
+            "Kích thước tệp đính kèm giải mã không khớp".into(),
+        ));
+    }
 
     let actual_sha256 = sha256_hex(&plaintext);
     if actual_sha256 != meta.sha256_plain {
@@ -444,6 +460,51 @@ mod tests {
         assert!(
             matches!(err, Err(VaultError::CryptoError(_))),
             "Expected CryptoError on SHA-256 mismatch, got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn test_attachment_size_and_entry_id_tampering_rejected() {
+        let tmp = TempVaultPath::new("test_attachments_tamper");
+        let (db, dek) = VaultDb::create_new(tmp.path(), "AttachPass!2026", None)
+            .expect("create_new should succeed");
+        seed_entry(&db, &dek, "entry-att-a");
+        seed_entry(&db, &dek, "entry-att-b");
+
+        let meta = add_attachment(
+            &db,
+            &dek,
+            "entry-att-a",
+            "secret.bin",
+            "application/octet-stream",
+            b"sensitive attachment bytes",
+        )
+        .expect("add_attachment should succeed");
+
+        // Tamper with size_bytes column
+        db.conn()
+            .execute(
+                "UPDATE attachments SET size_bytes = ?1 WHERE id = ?2",
+                params![999i64, meta.id],
+            )
+            .expect("tamper size_bytes");
+        let size_err = get_attachment_bytes(&db, &dek, &meta.id);
+        assert!(
+            matches!(size_err, Err(VaultError::CryptoError(_))),
+            "Expected CryptoError on size_bytes mismatch, got: {size_err:?}"
+        );
+
+        // Restore size_bytes, then re-parent attachment to another entry_id
+        db.conn()
+            .execute(
+                "UPDATE attachments SET size_bytes = ?1, entry_id = 'entry-att-b' WHERE id = ?2",
+                params![meta.size_bytes as i64, meta.id],
+            )
+            .expect("tamper entry_id");
+        let reparent_err = get_attachment_bytes(&db, &dek, &meta.id);
+        assert!(
+            matches!(reparent_err, Err(VaultError::CryptoError(_))),
+            "Expected CryptoError on entry_id reassignment (AAD mismatch), got: {reparent_err:?}"
         );
     }
 }

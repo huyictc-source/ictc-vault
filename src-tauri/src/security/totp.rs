@@ -13,29 +13,33 @@ pub struct TotpCode {
 }
 
 fn normalize_base32_secret(raw: &str) -> Result<String, VaultError> {
-    let cleaned: String = raw
+    let mut cleaned: String = raw
         .chars()
         .filter(|c| !c.is_whitespace() && *c != '-')
         .map(|c| c.to_ascii_uppercase())
         .collect();
 
-    let unpadded = cleaned.trim_end_matches('=');
-    if unpadded.is_empty() {
+    let unpadded_len = cleaned.trim_end_matches('=').len();
+    cleaned.truncate(unpadded_len);
+
+    if cleaned.is_empty() {
+        cleaned.zeroize();
         return Err(VaultError::InvalidInput(
             "Khóa bí mật TOTP không được để trống".into(),
         ));
     }
 
-    if !unpadded
+    if !cleaned
         .bytes()
         .all(|b| matches!(b, b'A'..=b'Z' | b'2'..=b'7'))
     {
+        cleaned.zeroize();
         return Err(VaultError::InvalidInput(
             "Khóa Base32 TOTP chứa ký tự không hợp lệ".into(),
         ));
     }
 
-    Ok(unpadded.to_string())
+    Ok(cleaned)
 }
 
 pub fn generate_totp_code(secret_input: &str, timestamp: u64) -> Result<TotpCode, VaultError> {
@@ -51,9 +55,10 @@ pub fn generate_totp_code(secret_input: &str, timestamp: u64) -> Result<TotpCode
         .get(..10)
         .is_some_and(|p| p.eq_ignore_ascii_case(b"otpauth://"))
     {
-        let parsed = TOTP::from_url_unchecked(trimmed)
+        let mut parsed = TOTP::from_url_unchecked(trimmed)
             .map_err(|e| VaultError::InvalidInput(format!("URI TOTP không hợp lệ: {e}")))?;
         if parsed.step == 0 || parsed.secret.is_empty() {
+            parsed.secret.zeroize();
             return Err(VaultError::InvalidInput(
                 "Tham số TOTP trong URI không hợp lệ".into(),
             ));
@@ -61,10 +66,15 @@ pub fn generate_totp_code(secret_input: &str, timestamp: u64) -> Result<TotpCode
         parsed
     } else {
         let normalized = normalize_base32_secret(trimmed)?;
-        let secret_bytes = Secret::Encoded(normalized)
-            .to_bytes()
+        let encoded = Secret::Encoded(normalized);
+        let secret_bytes_res = encoded.to_bytes();
+        if let Secret::Encoded(mut s) = encoded {
+            s.zeroize();
+        }
+        let mut secret_bytes = secret_bytes_res
             .map_err(|e| VaultError::InvalidInput(format!("Khóa Base32 TOTP không hợp lệ: {e}")))?;
         if secret_bytes.is_empty() {
+            secret_bytes.zeroize();
             return Err(VaultError::InvalidInput(
                 "Khóa bí mật TOTP giải mã rỗng".into(),
             ));

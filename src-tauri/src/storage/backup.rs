@@ -139,15 +139,16 @@ pub fn create_verified_backup(db: &VaultDb, dest_path: &Path) -> Result<BackupRe
     let _ = fs::remove_file(format!("{}-wal", temp_path.display()));
     let _ = fs::remove_file(format!("{}-shm", temp_path.display()));
 
-    if dest_path.exists() {
-        fs::remove_file(dest_path).map_err(|e| {
-            VaultError::StorageError(format!("Không thể ghi đè tệp sao lưu đích: {e}"))
-        })?;
-    }
+    // Atomically replace destination on same volume (MOVEFILE_REPLACE_EXISTING on Windows,
+    // rename(2) on Unix) without deleting the existing backup beforehand.
     fs::rename(&temp_path, dest_path).map_err(|e| {
         VaultError::StorageError(format!("Không thể hoàn tất tệp sao lưu đích: {e}"))
     })?;
     guard.disarm();
+
+    // Clean up any stale WAL/SHM sidecars left behind at the destination path.
+    let _ = fs::remove_file(format!("{}-wal", dest_path.display()));
+    let _ = fs::remove_file(format!("{}-shm", dest_path.display()));
 
     let (sha256, size_bytes) = sha256_and_size_of_file(dest_path)?;
 

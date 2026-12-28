@@ -12,6 +12,10 @@ pub const DEFAULT_M_COST_KIB: u32 = 65_536;
 pub const DEFAULT_T_COST: u32 = 3;
 pub const DEFAULT_P_COST: u32 = 4;
 
+pub const MAX_M_COST_KIB: u32 = 1_048_576;
+pub const MAX_T_COST: u32 = 16;
+pub const MAX_P_COST: u32 = 16;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KdfParams {
     pub m_cost: u32,
@@ -31,20 +35,20 @@ impl Default for KdfParams {
 
 impl KdfParams {
     pub fn validate(&self) -> Result<(), VaultError> {
-        if self.m_cost < DEFAULT_M_COST_KIB {
+        if self.m_cost < DEFAULT_M_COST_KIB || self.m_cost > MAX_M_COST_KIB {
             return Err(VaultError::InvalidInput(format!(
-                "Tham số Argon2id m_cost phải >= {DEFAULT_M_COST_KIB} KiB"
+                "Tham số Argon2id m_cost phải nằm trong khoảng {DEFAULT_M_COST_KIB}..={MAX_M_COST_KIB} KiB"
             )));
         }
-        if self.t_cost < DEFAULT_T_COST {
+        if self.t_cost < DEFAULT_T_COST || self.t_cost > MAX_T_COST {
             return Err(VaultError::InvalidInput(format!(
-                "Tham số Argon2id t_cost phải >= {DEFAULT_T_COST}"
+                "Tham số Argon2id t_cost phải nằm trong khoảng {DEFAULT_T_COST}..={MAX_T_COST}"
             )));
         }
-        if self.p_cost < 1 {
-            return Err(VaultError::InvalidInput(
-                "Tham số Argon2id p_cost phải >= 1".into(),
-            ));
+        if self.p_cost < DEFAULT_P_COST || self.p_cost > MAX_P_COST {
+            return Err(VaultError::InvalidInput(format!(
+                "Tham số Argon2id p_cost phải nằm trong khoảng {DEFAULT_P_COST}..={MAX_P_COST}"
+            )));
         }
         Ok(())
     }
@@ -176,10 +180,40 @@ mod tests {
         let weak_lanes = KdfParams {
             m_cost: 65_536,
             t_cost: 3,
-            p_cost: 0,
+            p_cost: 3,
         };
         assert!(matches!(
             weak_lanes.validate(),
+            Err(VaultError::InvalidInput(_))
+        ));
+
+        let excessive_mem = KdfParams {
+            m_cost: MAX_M_COST_KIB + 1,
+            t_cost: 3,
+            p_cost: 4,
+        };
+        assert!(matches!(
+            excessive_mem.validate(),
+            Err(VaultError::InvalidInput(_))
+        ));
+
+        let excessive_time = KdfParams {
+            m_cost: 65_536,
+            t_cost: MAX_T_COST + 1,
+            p_cost: 4,
+        };
+        assert!(matches!(
+            excessive_time.validate(),
+            Err(VaultError::InvalidInput(_))
+        ));
+
+        let excessive_lanes = KdfParams {
+            m_cost: 65_536,
+            t_cost: 3,
+            p_cost: MAX_P_COST + 1,
+        };
+        assert!(matches!(
+            excessive_lanes.validate(),
             Err(VaultError::InvalidInput(_))
         ));
     }

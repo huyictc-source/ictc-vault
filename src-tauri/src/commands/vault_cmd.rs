@@ -8,6 +8,7 @@ use zeroize::Zeroize;
 
 use crate::commands::{AppState, UnlockedSession, VaultStatus};
 use crate::error::VaultError;
+use crate::security::clear_clipboard_if_matching_last;
 use crate::storage::VaultDb;
 
 fn read_optional_keyfile(keyfile_path: Option<String>) -> Result<Option<Vec<u8>>, VaultError> {
@@ -162,6 +163,7 @@ pub fn unlock_vault(
 #[tauri::command]
 pub fn lock_vault(state: State<'_, AppState>) -> Result<VaultStatus, VaultError> {
     let _ = state.with_session(|s| s.db.record_audit("vault_locked", None, "Khóa két sắt"));
+    clear_clipboard_if_matching_last();
     state.lock();
     state.status()
 }

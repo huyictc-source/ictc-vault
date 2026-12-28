@@ -166,6 +166,7 @@ export function createVaultStore(api: VaultApi = tauriApi): VaultStore {
       auditLogs: [],
       searchQuery: "",
       activeFilter: "all",
+      toast: null,
     });
   };
 

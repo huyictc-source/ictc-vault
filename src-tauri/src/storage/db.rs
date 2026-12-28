@@ -134,6 +134,11 @@ fn decrypt_entry_row(dek: &SecretKey, row: RawEntryRow) -> Result<VaultEntry, Va
     let payload = payload_res
         .map_err(|e| VaultError::StorageError(format!("Giải mã JSON bản ghi thất bại: {e}")))?;
     let category = EntryCategory::from_str(&row.category)?;
+    if category != payload.data.category() {
+        return Err(VaultError::CryptoError(
+            "Dữ liệu phân loại bản ghi không khớp".into(),
+        ));
+    }
 
     Ok(VaultEntry {
         id: row.id,
@@ -421,6 +426,18 @@ impl VaultDb {
             .map_err(map_sqlite_err)?;
 
         Ok(())
+    }
+
+    pub fn entry_exists(&self, id: &str) -> Result<bool, VaultError> {
+        let exists: i64 = self
+            .conn()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM entries WHERE id = ?1)",
+                params![id],
+                |r| r.get(0),
+            )
+            .map_err(map_sqlite_err)?;
+        Ok(exists != 0)
     }
 
     pub fn get_entry(&self, dek: &SecretKey, id: &str) -> Result<VaultEntry, VaultError> {
@@ -932,6 +949,36 @@ mod tests {
         assert!(
             matches!(list_err, Err(VaultError::CryptoError(_))),
             "Expected CryptoError on row-swapped list_entries, got: {list_err:?}"
+        );
+    }
+
+    #[test]
+    fn test_category_column_tampering_rejected() {
+        let tmp = TempVaultPath::new("test_category_tamper");
+        let (db, dek) =
+            VaultDb::create_new(tmp.path(), "CatTamperPass!1", None).expect("create_new");
+
+        let entries = sample_entries();
+        db.upsert_entry(&dek, &entries[0]).expect("upsert 0");
+
+        // Tamper with entries.category column directly in SQLite
+        db.conn()
+            .execute(
+                "UPDATE entries SET category = 'secure_note' WHERE id = ?1",
+                [&entries[0].id],
+            )
+            .expect("tamper category column");
+
+        let get_err = db.get_entry(&dek, &entries[0].id);
+        assert!(
+            matches!(get_err, Err(VaultError::CryptoError(_))),
+            "Expected CryptoError on category-tampered get_entry, got: {get_err:?}"
+        );
+
+        let list_err = db.list_entries(&dek, false);
+        assert!(
+            matches!(list_err, Err(VaultError::CryptoError(_))),
+            "Expected CryptoError on category-tampered list_entries, got: {list_err:?}"
         );
     }
 }

@@ -56,11 +56,10 @@ impl AppState {
     }
 
     pub fn lock(&self) {
-        if let Ok(mut guard) = self.session.lock() {
-            // Taking and dropping `UnlockedSession` immediately drops `SecretKey` (ZeroizeOnDrop)
-            // and closes the SQLite connection.
-            let _ = guard.take();
-        }
+        // Recover from a poisoned mutex so `UnlockedSession` (and its `SecretKey` via ZeroizeOnDrop)
+        // is always dropped and zeroized even if another thread panicked while holding the lock.
+        let mut guard = self.session.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = guard.take();
     }
 
     pub fn set_session(&self, session: UnlockedSession) -> Result<(), VaultError> {
