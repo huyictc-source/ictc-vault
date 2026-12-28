@@ -12,6 +12,7 @@
   "app": {
     "windows": [
       {
+        "label": "main",
         "title": "ICTC Vault — Két sắt Bảo mật",
         "width": 1200,
         "height": 780,
@@ -25,7 +26,9 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": ["nsis", "msi"],
+    "publisher": "ICTC",
+    "shortDescription": "Két sắt Bảo mật Offline cho Cơ quan & Kỹ thuật",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

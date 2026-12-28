@@ -1,17 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertCircle,
   CheckCircle2,
   ClipboardCheck,
-  HeartPulse,
   Info,
-  ScrollText,
   X,
-  AlertCircle,
 } from "lucide-react";
+import { AuditLogView } from "./components/AuditLogView";
 import { EntryDetail } from "./components/EntryDetail";
 import { EntryFormModal } from "./components/EntryFormModal";
 import { EntryList } from "./components/EntryList";
+import { HealthDashboard } from "./components/HealthDashboard";
 import { LockScreen } from "./components/LockScreen";
+import { SettingsModal } from "./components/SettingsModal";
 import { Sidebar } from "./components/Sidebar";
 import { useVaultStore, type VaultToast } from "./store/useVaultStore";
 import type { EntryCategory, NavFilter, VaultEntry } from "./types/vault";
@@ -63,7 +64,7 @@ function ToastBanner({
 
   const displayMessage =
     typeof toast.countdownSecs === "number" && remaining !== null
-      ? toast.message.replace(/\d+s\b/, `${remaining}s`)
+      ? toast.message.replace(/sau \d+s$/, `sau ${remaining}s`)
       : toast.message;
 
   const progressPercent =
@@ -131,13 +132,13 @@ export default function App() {
     initStatus,
     lockVault,
     setFilter,
-    showToast,
     dismissToast,
   } = useVaultStore();
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [editingEntry, setEditingEntry] = useState<VaultEntry | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
   useEffect(() => {
     void initStatus().catch(() => {
@@ -145,11 +146,12 @@ export default function App() {
     });
   }, [initStatus]);
 
-  // Close modal immediately if vault gets locked
+  // Close modals immediately if vault gets locked
   useEffect(() => {
     if (!isUnlocked) {
       setModalOpen(false);
       setEditingEntry(null);
+      setSettingsOpen(false);
     }
   }, [isUnlocked]);
 
@@ -177,6 +179,7 @@ export default function App() {
         e.preventDefault();
         setModalOpen(false);
         setEditingEntry(null);
+        setSettingsOpen(false);
         void lockVault();
       }
     };
@@ -201,23 +204,27 @@ export default function App() {
       }, timeoutMs);
     };
 
-    const events: Array<keyof WindowEventMap> = [
+    const bubbleEvents: Array<keyof WindowEventMap> = [
       "mousemove",
       "keydown",
       "mousedown",
-      "scroll",
       "touchstart",
     ];
 
-    for (const evt of events) {
+    for (const evt of bubbleEvents) {
       window.addEventListener(evt, resetTimer, { passive: true });
     }
+    window.addEventListener("scroll", resetTimer, {
+      passive: true,
+      capture: true,
+    });
 
     return () => {
       window.clearTimeout(timerId);
-      for (const evt of events) {
+      for (const evt of bubbleEvents) {
         window.removeEventListener(evt, resetTimer);
       }
+      window.removeEventListener("scroll", resetTimer, { capture: true });
     };
   }, [isUnlocked, autoLockMinutes, lockVault]);
 
@@ -243,46 +250,21 @@ export default function App() {
   };
 
   const handleOpenSettings = () => {
-    showToast(
-      "Màn hình Cài đặt, Sao lưu & Nhập CSV sẽ được hoàn thiện ở Task 9.",
-      "info"
-    );
+    setSettingsOpen(true);
   };
 
   if (!isUnlocked) {
     return <LockScreen />;
   }
 
-  const isToolView = activeFilter === "health" || activeFilter === "audit";
-
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-vault-bg text-slate-100">
       <Sidebar onOpenSettings={handleOpenSettings} />
 
-      {isToolView ? (
-        <main className="flex flex-1 flex-col items-center justify-center bg-vault-bg px-6 text-center">
-          <div className="max-w-md rounded-2xl border border-vault-border bg-vault-surface/80 p-7">
-            <div className="mx-auto mb-3 flex h-11 w-11 items-center justify-center rounded-xl border border-emerald-500/25 bg-emerald-500/10 text-emerald-400">
-              {activeFilter === "health" ? (
-                <HeartPulse className="h-5 w-5" />
-              ) : (
-                <ScrollText className="h-5 w-5" />
-              )}
-            </div>
-            <h2 className="text-base font-semibold text-slate-100">
-              {activeFilter === "health"
-                ? "Sức khỏe mật khẩu"
-                : "Nhật ký bảo mật"}
-            </h2>
-            <p className="mt-2 text-xs leading-relaxed text-slate-400">
-              Phân hệ{" "}
-              {activeFilter === "health"
-                ? "đánh giá độ mạnh, phát hiện tái sử dụng mật khẩu và cảnh báo hết hạn"
-                : "tra cứu nhật ký truy cập và thao tác bảo mật két sắt"}{" "}
-              sẽ được hoàn thiện ở Task 9.
-            </p>
-          </div>
-        </main>
+      {activeFilter === "health" ? (
+        <HealthDashboard />
+      ) : activeFilter === "audit" ? (
+        <AuditLogView />
       ) : (
         <>
           <EntryList
@@ -306,6 +288,11 @@ export default function App() {
           setModalOpen(false);
           setEditingEntry(null);
         }}
+      />
+
+      <SettingsModal
+        isOpen={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
       />
 
       {toast && <ToastBanner toast={toast} onDismiss={dismissToast} />}
