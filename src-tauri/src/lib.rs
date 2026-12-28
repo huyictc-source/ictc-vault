@@ -14,6 +14,8 @@ pub fn run() {
     tauri::Builder::default()
         .manage(commands::AppState::new())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .setup(|app| {
             let applied = app
                 .get_webview_window("main")

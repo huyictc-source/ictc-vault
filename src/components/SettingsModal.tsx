@@ -6,16 +6,21 @@ import {
   ClipboardCheck,
   Copy,
   DatabaseBackup,
+  Download,
   Eye,
   EyeOff,
   FileKey2,
   FileSpreadsheet,
   KeyRound,
   Lock,
+  RefreshCw,
   Shield,
   Sparkles,
   X,
 } from "lucide-react";
+import { getVersion } from "@tauri-apps/api/app";
+import { relaunch } from "@tauri-apps/plugin-process";
+import { check, type Update } from "@tauri-apps/plugin-updater";
 import { formatFileSize } from "../lib/entryHelpers";
 import {
   formatVaultError,
@@ -33,7 +38,7 @@ interface SettingsModalProps {
   onClose: () => void;
 }
 
-type SettingsTab = "security" | "credentials" | "backup";
+type SettingsTab = "security" | "credentials" | "backup" | "update";
 type KeyfileMode = "none" | "attach";
 
 const AUTO_LOCK_OPTIONS = [1, 3, 5, 10, 15, 30];
@@ -49,6 +54,7 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
     setClipboardClearSecs,
     refreshEntries,
     initStatus,
+    lockVault,
     showToast,
   } = useVaultStore();
 
@@ -82,12 +88,38 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
   );
   const [backupError, setBackupError] = useState<string | null>(null);
 
+  // Tab 4: Signed Software Update (manual opt-in)
+  const [appVersion, setAppVersion] = useState<string>("0.1.0");
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [availableUpdate, setAvailableUpdate] = useState<Update | null>(null);
+  const [updateStatusMsg, setUpdateStatusMsg] = useState<string | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
+  const [downloadProgress, setDownloadProgress] = useState<number | null>(null);
+
   const isBusy =
     togglingGuard ||
     generatingKeyfile ||
     changingPassword ||
     backingUp ||
-    importingCsv;
+    importingCsv ||
+    checkingUpdate ||
+    installingUpdate;
+
+  useEffect(() => {
+    if (!isOpen) return;
+    let cancelled = false;
+    void getVersion()
+      .then((ver) => {
+        if (!cancelled) setAppVersion(ver);
+      })
+      .catch(() => {
+        // Fallback to static version in non-Tauri environments
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen]);
 
   useEffect(() => {
     if (!isOpen) {
@@ -277,6 +309,68 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
     }
   };
 
+  const handleCheckUpdate = async () => {
+    setCheckingUpdate(true);
+    setUpdateError(null);
+    setUpdateStatusMsg(null);
+    setAvailableUpdate(null);
+    setDownloadProgress(null);
+    try {
+      const update = await check();
+      if (update) {
+        setAvailableUpdate(update);
+        setUpdateStatusMsg(
+          `Đã có phiên bản mới v${update.version} (đã xác thực nguồn GitHub Releases).`
+        );
+      } else {
+        setUpdateStatusMsg(
+          `Bạn đang sử dụng phiên bản mới nhất (v${appVersion}).`
+        );
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setUpdateError(
+        `Không thể kiểm tra cập nhật (kiểm tra kết nối mạng hoặc bản phát hành GitHub): ${msg}`
+      );
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const handleInstallUpdate = async () => {
+    if (!availableUpdate) return;
+    setInstallingUpdate(true);
+    setUpdateError(null);
+    setDownloadProgress(0);
+    try {
+      let downloaded = 0;
+      let total = 0;
+      await availableUpdate.downloadAndInstall((event) => {
+        if (event.event === "Started") {
+          total = event.data.contentLength ?? 0;
+          downloaded = 0;
+          setDownloadProgress(0);
+        } else if (event.event === "Progress") {
+          downloaded += event.data.chunkLength;
+          if (total > 0) {
+            setDownloadProgress(
+              Math.min(100, Math.round((downloaded / total) * 100))
+            );
+          }
+        } else if (event.event === "Finished") {
+          setDownloadProgress(100);
+        }
+      });
+      // Lock vault cleanly before relaunching into the new version
+      await lockVault();
+      await relaunch();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setUpdateError(`Cài đặt cập nhật thất bại: ${msg}`);
+      setInstallingUpdate(false);
+    }
+  };
+
   const inputClass =
     "w-full rounded-lg border border-vault-border bg-vault-bg px-3 py-2 text-xs text-slate-100 placeholder-slate-500 outline-none transition focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500/40";
 
@@ -317,7 +411,7 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
         <div
           role="tablist"
           aria-label="Danh mục cài đặt"
-          className="grid grid-cols-3 gap-1 border-b border-vault-border bg-vault-bg/60 px-5 py-2.5"
+          className="grid grid-cols-4 gap-1 border-b border-vault-border bg-vault-bg/60 px-5 py-2.5"
         >
           <button
             type="button"
@@ -362,6 +456,21 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
           >
             <DatabaseBackup className="h-3.5 w-3.5 shrink-0" />
             <span className="truncate">Sao lưu &amp; Di cư</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "update"}
+            onClick={() => setTab("update")}
+            className={`flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-2 text-xs font-medium transition ${
+              tab === "update"
+                ? "bg-vault-elevated text-emerald-300 ring-1 ring-emerald-500/35"
+                : "text-slate-400 hover:bg-vault-surface hover:text-slate-200"
+            }`}
+          >
+            <Download className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">Cập nhật</span>
           </button>
         </div>
 
@@ -910,6 +1019,118 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                   </div>
                 )}
               </section>
+            </div>
+          )}
+
+          {/* TAB 4: SIGNED SOFTWARE UPDATE */}
+          {tab === "update" && (
+            <div className="space-y-4">
+              <div className="rounded-xl border border-vault-border bg-vault-bg/60 p-4">
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2">
+                      <h3 className="text-xs font-semibold text-slate-100">
+                        Cập nhật ICTC Vault (Thủ công, xác thực chữ ký số)
+                      </h3>
+                      <span className="rounded-full border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-300">
+                        v{appVersion}
+                      </span>
+                    </div>
+                    <p className="text-xs leading-relaxed text-slate-400">
+                      Ứng dụng giữ nguyên chế độ Offline-first và{" "}
+                      <strong className="text-slate-200">
+                        không tự động kết nối mạng ngầm
+                      </strong>
+                      . Chỉ khi bạn bấm nút bên cạnh, lõi Rust mới kiểm tra bản
+                      phát hành mới trên GitHub và xác thực chữ ký số Ed25519
+                      trước khi cài đặt.
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={checkingUpdate || installingUpdate}
+                    onClick={() => void handleCheckUpdate()}
+                    className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg border border-vault-border bg-vault-elevated px-3.5 py-2 text-xs font-semibold text-slate-100 transition hover:border-emerald-500/40 hover:bg-slate-800 disabled:opacity-60"
+                  >
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 ${checkingUpdate ? "animate-spin" : ""}`}
+                    />
+                    {checkingUpdate
+                      ? "Đang kiểm tra..."
+                      : "Kiểm tra cập nhật"}
+                  </button>
+                </div>
+              </div>
+
+              {updateStatusMsg && (
+                <div
+                  role="status"
+                  className="flex items-start gap-2 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-3 py-2.5 text-xs text-emerald-200"
+                >
+                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+                  <span>{updateStatusMsg}</span>
+                </div>
+              )}
+
+              {updateError && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-lg border border-rose-500/35 bg-rose-500/10 px-3 py-2.5 text-xs text-rose-200"
+                >
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+                  <span>{updateError}</span>
+                </div>
+              )}
+
+              {availableUpdate && (
+                <div className="space-y-3 rounded-xl border border-sky-500/35 bg-sky-500/10 p-4 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="font-semibold text-sky-200">
+                        Phiên bản mới: v{availableUpdate.version}
+                      </p>
+                      {availableUpdate.date && (
+                        <p className="text-[11px] text-slate-400">
+                          Ngày phát hành: {availableUpdate.date}
+                        </p>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={installingUpdate}
+                      onClick={() => void handleInstallUpdate()}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-vault-accent px-3.5 py-2 text-xs font-semibold text-slate-950 transition hover:bg-vault-accent-hover disabled:opacity-60"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      {installingUpdate
+                        ? "Đang tải & cài đặt..."
+                        : "Tải & Cài đặt ngay"}
+                    </button>
+                  </div>
+
+                  {availableUpdate.body && (
+                    <pre className="max-h-36 overflow-y-auto whitespace-pre-wrap rounded-lg border border-vault-border bg-vault-bg/80 p-3 font-sans text-[11px] leading-relaxed text-slate-300">
+                      {availableUpdate.body}
+                    </pre>
+                  )}
+
+                  {downloadProgress !== null && (
+                    <div className="space-y-1">
+                      <div className="flex justify-between text-[11px] text-sky-200 tabular-nums">
+                        <span>Tiến độ tải gói cài đặt đã ký số</span>
+                        <span>{downloadProgress}%</span>
+                      </div>
+                      <div className="h-2 w-full overflow-hidden rounded-full bg-vault-bg">
+                        <div
+                          className="h-full rounded-full bg-emerald-400 transition-all"
+                          style={{ width: `${downloadProgress}%` }}
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
         </div>

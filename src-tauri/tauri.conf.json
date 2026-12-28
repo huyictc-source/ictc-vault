@@ -27,12 +27,22 @@
   "bundle": {
     "active": true,
     "targets": ["nsis", "msi"],
+    "createUpdaterArtifacts": true,
     "publisher": "ICTC",
     "shortDescription": "Két sắt Bảo mật Offline cho Cơ quan & Kỹ thuật",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
+      "icons/128x128@2x.png",
       "icons/icon.ico"
     ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEQzM0IyQUI0RDAyNTMyOUIKUldTYk1pWFF0Q283MDdJM2QyQW1PYzlUTFZVZHp3NE43Yk91QUYzaXhlY3hNcGJqZkx2L1NGUnkK",
+      "endpoints": [
+        "https://github.com/huyictc-source/ictc-vault/releases/latest/download/latest.json"
+      ]
+    }
   }
 }
